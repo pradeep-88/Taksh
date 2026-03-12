@@ -1,0 +1,249 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────
+
+enum Plan {
+  FREE
+  PRO
+  TEAM
+}
+
+enum Role {
+  OWNER
+  MEMBER
+  VIEWER
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum TriggerType {
+  MANUAL
+  SCHEDULE
+  WEBHOOK
+  API
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum StepStatus {
+  PENDING
+  RUNNING
+  AWAITING_HUMAN
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  MODIFIED
+}
+
+// ─── Models ─────────────────────────────────────────────
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  plan      Plan     @default(FREE)
+  createdAt DateTime @default(now())
+
+  users        User[]
+  workflows    Workflow[]
+  integrations Integration[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  orgId        String
+  role         Role     @default(MEMBER)
+  createdAt    DateTime @default(now())
+
+  org              Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  apiKeys          ApiKey[]
+  createdWorkflows Workflow[]        @relation("CreatedByUser")
+  createdVersions  WorkflowVersion[] @relation("VersionCreatedBy")
+  triggeredRuns    Run[]             @relation("TriggeredByUser")
+  assignedReviews  HumanReview[]     @relation("AssignedReviews")
+
+  @@index([orgId])
+  @@map("users")
+}
+
+model ApiKey {
+  id        String    @id @default(cuid())
+  userId    String
+  keyHash   String    @unique
+  label     String
+  lastUsed  DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+model Workflow {
+  id          String         @id @default(cuid())
+  orgId       String
+  createdById String
+  name        String
+  description String?
+  status      WorkflowStatus @default(DRAFT)
+  graph       Json           @default("{\"nodes\":[],\"edges\":[]}")
+  version     Int            @default(1)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  org       Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdBy User              @relation("CreatedByUser", fields: [createdById], references: [id])
+  versions  WorkflowVersion[]
+  runs      Run[]
+  schedules Schedule[]
+
+  @@index([orgId])
+  @@map("workflows")
+}
+
+model WorkflowVersion {
+  id          String   @id @default(cuid())
+  workflowId  String
+  version     Int
+  graph       Json
+  createdById String
+  createdAt   DateTime @default(now())
+
+  workflow  Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("VersionCreatedBy", fields: [createdById], references: [id])
+
+  @@index([workflowId])
+  @@map("workflow_versions")
+}
+
+model Run {
+  id            String     @id @default(cuid())
+  workflowId    String
+  triggeredById String?
+  triggerType   TriggerType
+  status        RunStatus  @default(QUEUED)
+  inputData     Json?
+  outputData    Json?
+  errorMessage  String?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime   @default(now())
+
+  workflow      Workflow        @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  triggeredBy   User?           @relation("TriggeredByUser", fields: [triggeredById], references: [id])
+  stepExecutions StepExecution[]
+  humanReviews  HumanReview[]
+
+  @@index([workflowId])
+  @@index([status])
+  @@map("runs")
+}
+
+model StepExecution {
+  id            String     @id @default(cuid())
+  runId         String
+  nodeId        String
+  nodeType      String
+  status        StepStatus @default(PENDING)
+  inputData     Json?
+  outputData    Json?
+  errorMessage  String?
+  llmPrompt     String?    @db.Text
+  llmResponse   String?    @db.Text
+  llmModel      String?
+  llmTokensUsed Int?
+  retryCount    Int        @default(0)
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime   @default(now())
+
+  run           Run           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  humanReviews  HumanReview[]
+
+  @@index([runId])
+  @@map("step_executions")
+}
+
+model HumanReview {
+  id              String       @id @default(cuid())
+  stepExecutionId String
+  runId           String
+  assignedToId    String?
+  status          ReviewStatus @default(PENDING)
+  contextData     Json
+  decision        String?
+  modifiedOutput  Json?
+  note            String?
+  reviewedAt      DateTime?
+  createdAt       DateTime     @default(now())
+
+  stepExecution StepExecution @relation(fields: [stepExecutionId], references: [id], onDelete: Cascade)
+  run           Run           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  assignedTo    User?         @relation("AssignedReviews", fields: [assignedToId], references: [id])
+
+  @@index([runId])
+  @@index([status])
+  @@map("human_reviews")
+}
+
+model Integration {
+  id          String   @id @default(cuid())
+  orgId       String
+  type        String
+  label       String
+  credentials Bytes
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("integrations")
+}
+
+model Schedule {
+  id         String    @id @default(cuid())
+  workflowId String
+  cronExpr   String
+  timezone   String    @default("UTC")
+  isActive   Boolean   @default(true)
+  lastRunAt  DateTime?
+  nextRunAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@map("schedules")
+}
